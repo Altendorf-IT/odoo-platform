@@ -1115,6 +1115,10 @@ def main():
                           env=[f"DB_NAME={db}"], args=["-d", db, "--test-tags", ",".join(f"/{m}" for m in mods),
                                 "-u", ",".join(mods), "--stop-after-init"])
             timings["tests"] = time.time() - t
+            # The tests container writes new asset bundles into its own
+            # filestore. The server below has another one: drop the rows so
+            # it builds the bundles again (else /web/assets gives 500).
+            pg.sql("DELETE FROM ir_attachment WHERE url LIKE '/web/assets/%'", db=db)
             text, errors, _ = log_summary(log)
             res = re.findall(r"(\d+ failed, \d+ error\(s\) of \d+ tests[^\n]*)", text)
             say(f"  exit {rc}: {res[-1] if res else 'no test summary line'}")

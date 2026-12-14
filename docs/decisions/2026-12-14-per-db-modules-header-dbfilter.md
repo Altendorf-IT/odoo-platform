@@ -65,3 +65,18 @@ The owner chose the key: "fine. good idea anyway. Best by db name".
   product needs a way to pick its list. Not built.
 - `rehearse.py --detect` does not see commits inside the `platform`
   submodule: it suggested LIGHT for this entrypoint change. Not fixed here.
+
+## Addendum 2026-12-14 (evening) — health probe for every database
+
+The owner asked: "how hard is it to health check both?". Built as a small
+extension, owner to confirm it stays (hs-addons
+`docs/decisions/2026-12-14-uus-second-database.md`, addendum).
+
+- `HEALTHCHECK_DBFILTER` may hold a comma-separated list (`^odoo$,^uus$`).
+  The probe sends one request per filter. It fails if any request fails and
+  names the failing filter on stderr. One value or unset: same requests, same
+  messages as before.
+- Limit: a filter with a comma (`{1,2}`) is split. Use an alternation.
+- Test: `test-auto-upgrade.sh` step 0d. Two databases, both pass; database
+  `probe2` renamed, the probe fails with `X-Odoo-dbfilter ^probe2$: unhealthy:
+  HTTP 404`; one filter and unset unchanged.

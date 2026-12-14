@@ -217,7 +217,8 @@ services:
       # DB_NAME, which satisfies a host-routed DBFILTER (%d is just the first
       # label of the Host, never resolved). Only DB_NAME=False needs it set.
       HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-}
-      # Header routing only: the X-Odoo-dbfilter value of one database (^odoo$).
+      # Header routing only: the X-Odoo-dbfilter value of one database (^odoo$),
+      # or a comma-separated list (^odoo$,^uus$): every db must pass.
       HEALTHCHECK_DBFILTER: ${HEALTHCHECK_DBFILTER:-}
       HEALTHCHECK_PATH: ${HEALTHCHECK_PATH:-/web/manifest.webmanifest}
       HEALTHCHECK_TIMEOUT: ${HEALTHCHECK_TIMEOUT:-10}

@@ -325,7 +325,7 @@ DB_NAME=False
 DBFILTER=^(odoo|uus)$
 SERVER_WIDE_MODULES=base,rpc,web,dbfilter_from_header
 PROXY_MODE=True                 # default; the module is off without it
-HEALTHCHECK_DBFILTER=^odoo$     # the probe needs one db, see "Health probe"
+HEALTHCHECK_DBFILTER=^odoo$,^uus$  # one filter per db, see "Health probe"
 ```
 
 * `SERVER_WIDE_MODULES` writes `server_wide_modules` into `odoo.conf`. Unset,
@@ -694,7 +694,7 @@ Logic lives in `platform/docker/healthcheck.py` (uses `python3`; the image has n
 | `HEALTHCHECK_RETRIES` | `3` | |
 | `HEALTHCHECK_TIMEOUT` | `10` | seconds, script-side; keep below compose's `timeout: 15s` |
 | `HEALTHCHECK_HOST` | falls back to `DB_NAME` | only needed when `DB_NAME=False` — see below |
-| `HEALTHCHECK_DBFILTER` | unset | header routing only: the `X-Odoo-dbfilter` value of one db, e.g. `^odoo$` |
+| `HEALTHCHECK_DBFILTER` | unset | header routing only: the `X-Odoo-dbfilter` value of one db, e.g. `^odoo$`, or a comma-separated list, e.g. `^odoo$,^uus$` — see below |
 | `HEALTHCHECK_PATH` | `/web/manifest.webmanifest` | keep it `auth='public'` or stricter |
 | `HEALTHCHECK_DISABLE` | unset | `1` turns the probe into a no-op |
 
@@ -708,6 +708,12 @@ Logic lives in `platform/docker/healthcheck.py` (uses `python3`; the image has n
 > Only **multi-db** (`DB_NAME=False`) needs `HEALTHCHECK_HOST` set explicitly —
 > there is no single database to infer. Left unset with a `%d`/`%h` filter, the
 > probe logs why it cannot select one instead of looking like an outage.
+
+> **Header routing, several databases.** With a comma-separated
+> `HEALTHCHECK_DBFILTER` the probe sends one request per filter and fails if
+> any request fails. stderr names each failing filter, e.g.
+> `X-Odoo-dbfilter ^uus$: unhealthy: HTTP 404 ...`. One value or unset works
+> as before. A filter cannot contain a comma (write `^(a|b)$`, not `{1,2}`).
 
 An unhealthy container is **not** restarted — Docker only reports the status.
 Acting on it (alerting, rollback) is not built yet: see

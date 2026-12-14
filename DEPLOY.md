@@ -289,7 +289,7 @@ cookie; deleting the second db "fixes" it because the exactly-one path fires
 again. Multiple dbs on **one** hostname can therefore never fully work — the
 mapping host → db must be unique.
 
-**Standard scheme — subdomain == db name (case-insensitive):**
+**Mode 1 (standard) — subdomain == db name (case-insensitive):**
 
 ```bash
 DB_NAME=False
@@ -313,25 +313,62 @@ the case. (Plain `^%d$` if you prefer enforcing lowercase db names.) Rules:
   `make dbtest from=odoo to=odoo-staging` (then neutralize mail/crons).
 * list all of them in `UPGRADE_DB=odoo,odoo-staging` so boot upgrades hit each.
 
-**Alternative — free-form db names (`dbfilter_from_header`):** keeps any db
-name; the proxy maps host → filter via a request header (this replaces the old
-host-nginx `proxy_set_header X-Odoo-dbfilter` vhost setup). Needs the module
-in `server_wide_modules` (`base,web,dbfilter_from_header`), `PROXY_MODE=True`,
-and a per-host Traefik `headers` middleware. Dokploy's Domains UI cannot attach
-middlewares — use compose labels (note `$$` escapes `$` in compose):
+**Mode 2 — header routing (`dbfilter_from_header`):** use it when the first
+labels collide (`odoo.a.com` and `odoo.b.com` both give `%d` = `odoo`) or a
+db name cannot follow the host. Traefik sends the header `X-Odoo-dbfilter`
+with one regex per host. The OCA module `dbfilter_from_header` applies it
+**after** `DBFILTER`: Odoo keeps only the dbs that match both. So `DBFILTER`
+must not be `%d` here. Use an allow-list of the dbs of this container:
 
-```yaml
-labels:
-  - "traefik.http.middlewares.acme-dbf.headers.customrequestheaders.X-Odoo-Dbfilter=^AcmeProd$$"
-  - "traefik.http.routers.acme.rule=Host(`acme.example.com`)"
-  - "traefik.http.routers.acme.middlewares=acme-dbf"
-  # + entrypoints/tls/service lines, and a second /websocket router per host
-  #   with the SAME middleware (else live chat lands on the wrong db)
+```bash
+DB_NAME=False
+DBFILTER=^(odoo|uus)$
+SERVER_WIDE_MODULES=base,rpc,web,dbfilter_from_header
+PROXY_MODE=True                 # default; the module is off without it
+HEALTHCHECK_DBFILTER=^odoo$     # the probe needs one db, see "Health probe"
 ```
 
-Prefer the subdomain scheme: nothing can strip it, no server-wide module, and
-db names double as documentation. Use the header only where a rename is truly
-impossible.
+* `SERVER_WIDE_MODULES` writes `server_wide_modules` into `odoo.conf`. Unset,
+  there is no line and Odoo uses its default `base,rpc,web`. Keep `rpc` in
+  the list: without it XML-RPC and JSON-RPC (`/xmlrpc`, `/jsonrpc`) stop.
+* The module does not need to be installed in a db. Loading it server-wide
+  is enough. The log shows `monkey patching http.db_filter` per process.
+* Traefik file middleware, one per db (example:
+  `platform/deploy/traefik/odoo-dbfilter.example.yml`). Attach it to the
+  `/` router (8069) **and** the `/websocket` router (8072) of each host,
+  else live chat lands on no db. Dokploy v0.29+ has a "Middlewares" field
+  per domain (`dbfilter-uus@file`); Dokploy writes the label, so a redeploy
+  keeps it. A hand-set `middlewares` label is overwritten on redeploy.
+* **Security.** `customRequestHeaders` replaces a header that the client
+  sent, so a client cannot pick a db through Traefik. Every router that
+  reaches Odoo must have the middleware, also routers in other dynamic
+  files (for example a `/portal/v2` router). On a router without it the
+  client can send the header itself. The same holds for any client that
+  talks to `odoo:8069` directly on the Docker network.
+* The session cookie, `?db=` and the `X-Odoo-Database` header all go
+  through the same filter: on the uus host they cannot reach `odoo`.
+* **No header** (a router without the middleware, a direct call): both dbs
+  match `DBFILTER`, so Odoo selects **no** db. `/web/login` redirects to
+  `/web/database/selector`, which shows "database manager has been
+  disabled" (`LIST_DB=False`); public routes answer 404. No db list, no
+  wrong db.
+* Switch an existing single-db stack in this order: deploy the env above
+  while the second db does not exist yet (`DBFILTER` matches one db, so
+  requests without a header still work); attach the middleware to every
+  router and check each host; only then restore the second db.
+
+Prefer the subdomain scheme where it fits: nothing can strip it, no
+server-wide module, and db names double as documentation.
+
+**Two products in one container:** a file
+`src/custom_addons/required-modules.<db>.txt` replaces
+`required-modules.txt` for the db `<db>` only, in `INIT_DB`, the
+`UPGRADE_DB` install step and the OpenUpgrade install step. Dbs without such
+a file keep `required-modules.txt`. The boot log says
+`db '<db>': modules from required-modules.<db>.txt`. `UPGRADE_MODULES=auto`
+is per db already: click-odoo-update upgrades only what is installed in that
+db. List every db in `UPGRADE_DB` and in `BACKUP_DBS`: a db that is missing
+there is not upgraded on boot and not backed up.
 
 **Renaming a db to fit the scheme:** Odoo 19's manager UI has no rename
 button, but the RPC service still has one — it renames the database **and**
@@ -657,6 +694,7 @@ Logic lives in `platform/docker/healthcheck.py` (uses `python3`; the image has n
 | `HEALTHCHECK_RETRIES` | `3` | |
 | `HEALTHCHECK_TIMEOUT` | `10` | seconds, script-side; keep below compose's `timeout: 15s` |
 | `HEALTHCHECK_HOST` | falls back to `DB_NAME` | only needed when `DB_NAME=False` — see below |
+| `HEALTHCHECK_DBFILTER` | unset | header routing only: the `X-Odoo-dbfilter` value of one db, e.g. `^odoo$` |
 | `HEALTHCHECK_PATH` | `/web/manifest.webmanifest` | keep it `auth='public'` or stricter |
 | `HEALTHCHECK_DISABLE` | unset | `1` turns the probe into a no-op |
 

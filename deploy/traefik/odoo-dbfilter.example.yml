@@ -1,0 +1,52 @@
+# EXAMPLE ONLY. Traefik dynamic file for header routing (dbfilter_from_header).
+# See DEPLOY.md "Host -> database routing", mode 2.
+#
+# Place a copy as /etc/dokploy/traefik/dynamic/odoo-dbfilter.yml on the
+# Traefik host. Traefik loads it without a restart.
+#
+# One middleware per database. customRequestHeaders SETS the header: a value
+# that the client sent is replaced. So a client cannot pick a database, on
+# every router that has the middleware. A router to Odoo WITHOUT it lets the
+# client send the header itself: attach it to every router that reaches Odoo.
+#
+# The value is a Python regex that Odoo applies with re.match: anchor it.
+http:
+  middlewares:
+    dbfilter-odoo:
+      headers:
+        customRequestHeaders:
+          X-Odoo-dbfilter: "^odoo$"
+    dbfilter-uus:
+      headers:
+        customRequestHeaders:
+          X-Odoo-dbfilter: "^uus$"
+
+# How to attach (pick one):
+#
+# A) Dokploy domain setting "Middlewares" (Dokploy v0.29 or later): on each
+#    domain of the database, the "/" domain (port 8069) AND the "/websocket"
+#    domain (port 8072), enter  dbfilter-odoo@file  (or dbfilter-uus@file).
+#    Dokploy writes the label itself, so a redeploy keeps it.
+#
+# B) Routers in this file, as portal-v2.yml does. They point at the services
+#    that Dokploy makes (<app>-<index>-websecure@docker) and win by priority.
+#    The index changes when the domain list changes: check after each edit.
+#
+#  routers:
+#    uus-web:
+#      rule: "Host(`odoo.example.com`)"
+#      entryPoints: [websecure]
+#      priority: 1000
+#      middlewares: [dbfilter-uus, compress@file]
+#      service: <app>-<index of the / domain>-websecure@docker
+#      tls: {certResolver: letsencrypt}
+#    uus-ws:
+#      rule: "Host(`odoo.example.com`) && PathPrefix(`/websocket`)"
+#      entryPoints: [websecure]
+#      priority: 1001
+#      middlewares: [dbfilter-uus]
+#      service: <app>-<index of the /websocket domain>-websecure@docker
+#      tls: {certResolver: letsencrypt}
+#
+# Routers of other files that reach Odoo (for example a /portal/v2 router)
+# need the middleware too.

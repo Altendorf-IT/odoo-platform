@@ -141,6 +141,8 @@ services:
       DB_MAXCONN: ${DB_MAXCONN:-16}
       DBFILTER: ${DBFILTER:-}   # host->db routing; multi-db needs (?i)^%d$ (DEPLOY.md)
       LIST_DB: ${LIST_DB:-False}
+      # Empty = Odoo default. Header routing: base,rpc,web,dbfilter_from_header
+      SERVER_WIDE_MODULES: ${SERVER_WIDE_MODULES:-}
       ADMIN_PASSWD: ${ADMIN_PASSWD:-admin}
       HTTP_PORT: ${HTTP_PORT:-8069}
       GEVENT_PORT: ${GEVENT_PORT:-8072}
@@ -215,6 +217,8 @@ services:
       # DB_NAME, which satisfies a host-routed DBFILTER (%d is just the first
       # label of the Host, never resolved). Only DB_NAME=False needs it set.
       HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-}
+      # Header routing only: the X-Odoo-dbfilter value of one database (^odoo$).
+      HEALTHCHECK_DBFILTER: ${HEALTHCHECK_DBFILTER:-}
       HEALTHCHECK_PATH: ${HEALTHCHECK_PATH:-/web/manifest.webmanifest}
       HEALTHCHECK_TIMEOUT: ${HEALTHCHECK_TIMEOUT:-10}
       HEALTHCHECK_DISABLE: ${HEALTHCHECK_DISABLE:-}

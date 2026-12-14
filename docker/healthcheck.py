@@ -103,6 +103,11 @@ def main() -> int:
     request = urllib.request.Request(url, method="GET")
     if host:
         request.add_header("Host", host)
+    # Header routing (dbfilter_from_header): the probe sends the filter that
+    # the proxy sends for one database, e.g. ^odoo$. See DEPLOY.md.
+    dbfilter_header = os.environ.get("HEALTHCHECK_DBFILTER", "").strip()
+    if dbfilter_header:
+        request.add_header("X-Odoo-dbfilter", dbfilter_header)
 
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

@@ -4,6 +4,8 @@
 #      (no "column ... does not exist", no full -u all),
 #   2. a boot with no change upgrades nothing,
 #   3. a broken upgrade stops the boot (Odoo does not start).
+# Step 0 checks the product module lists first: required-modules.txt, a
+# per-database required-modules.<db>.txt, and SERVER_WIDE_MODULES.
 # It runs the entrypoint of THIS checkout inside IMAGE, so IMAGE must be built
 # from this platform/Dockerfile (it needs click-odoo-update).
 #   IMAGE=<product image> platform/scripts/test-auto-upgrade.sh
@@ -61,14 +63,18 @@ boot() {
     local log=$1; shift
     local envs=()
     for e in "$@"; do envs+=(-e "$e"); done
-    local mounts=()
-    if [ -f "$TMP/required-modules.txt" ]; then
-        mounts+=(-v "$TMP/required-modules.txt:/opt/extra-addons/custom_addons/required-modules.txt:ro")
-    fi
+    local mounts=() f
+    for f in "$TMP"/required-modules*.txt "$TMP"/conf; do
+        [ -e "$f" ] || continue
+        case "$f" in
+            */conf) mounts+=(-v "$f:/tmp/conf") ;;
+            *) mounts+=(-v "$f:/opt/extra-addons/custom_addons/$(basename "$f"):ro") ;;
+        esac
+    done
     docker run --rm --network "$PFX-net" -e DB_HOST="$PFX-pg" -e DB_NAME="$DB" \
         -e WORKERS=0 -e MAX_CRON_THREADS=0 -e UPGRADE_MODULES=auto "${envs[@]}" \
         -v "$ADDON:/opt/extra-addons/custom_addons/platform_upgrade_probe:ro" \
-        "${mounts[@]}" \
+        ${mounts[@]+"${mounts[@]}"} \
         -v "$HERE/docker/entrypoint.sh:/tmp/entrypoint.sh:ro" \
         --entrypoint /bin/bash "$IMAGE" /tmp/entrypoint.sh --stop-after-init > "$log" 2>&1
 }
@@ -81,9 +87,35 @@ boot "$TMP/first.log" UPGRADE_DB="$DB" INSTALL_MODULES=base || { tail -30 "$TMP/
 grep -Fq 'odoo -i base,platform_upgrade_probe (db=probe)' "$TMP/first.log" || fail "required list did not merge and deduplicate"
 [ "$(psql_ "SELECT state FROM ir_module_module WHERE name = 'platform_upgrade_probe'")" = installed ] \
     || fail "repo-required probe was not installed"
-# An absent product file must retain the existing upgrade behavior.
-rm "$TMP/required-modules.txt"
 ok "repo-required module installed without an Apps refresh; environment install list preserved"
+
+echo "--- 0b. required-modules.<db>.txt replaces the product list for that database only"
+printf '# Other product\nweb\n' > "$TMP/required-modules.probe2.txt"
+boot "$TMP/init2.log" INIT_DB=probe2 INSTALL_MODULES=base || { tail -30 "$TMP/init2.log"; fail "INIT_DB probe2 boot exited non-zero"; }
+grep -Fq "db 'probe2': modules from required-modules.probe2.txt" "$TMP/init2.log" || fail "per-db file not used by INIT_DB"
+boot "$TMP/both.log" UPGRADE_DB="$DB,probe2" INSTALL_MODULES=base || { tail -30 "$TMP/both.log"; fail "two-db boot exited non-zero"; }
+grep -Fq 'odoo -i base,platform_upgrade_probe (db=probe)' "$TMP/both.log" || fail "probe lost the product list"
+grep -Fq 'odoo -i base,web (db=probe2)' "$TMP/both.log" || fail "probe2 did not get its own list"
+[ "$(grep -c '^\[entrypoint\] checksum upgrade' "$TMP/both.log")" = 2 ] || fail "checksum upgrade did not run on both"
+[ "$(docker exec "$PFX-pg" psql -U odoo -d probe2 -Atc \
+    "SELECT count(*) FROM ir_module_module WHERE name = 'platform_upgrade_probe' AND state = 'installed'")" = 0 ] \
+    || fail "the product list leaked into probe2"
+rm "$TMP/required-modules.probe2.txt"
+# An empty product file must retain the existing upgrade behavior. Empty, not
+# removed: a product image carries its own required-modules.txt.
+: > "$TMP/required-modules.txt"
+ok "per-db list only for probe2, product list only for probe, checksum upgrade clean on both"
+
+echo "--- 0c. SERVER_WIDE_MODULES: no odoo.conf line when unset, one line when set"
+mkdir -m 777 "$TMP/conf"
+boot "$TMP/swm0.log" ODOO_RC=/tmp/conf/odoo.conf || fail "boot without SERVER_WIDE_MODULES"
+! grep -q server_wide_modules "$TMP/conf/odoo.conf" || fail "odoo.conf has server_wide_modules while unset"
+boot "$TMP/swm1.log" ODOO_RC=/tmp/conf/odoo.conf SERVER_WIDE_MODULES=base,rpc,web,dbfilter_from_header \
+    || fail "boot with SERVER_WIDE_MODULES"
+grep -qx 'server_wide_modules = base,rpc,web,dbfilter_from_header' "$TMP/conf/odoo.conf" \
+    || fail "odoo.conf lacks the server_wide_modules line"
+rm -rf "$TMP/conf"
+ok "server_wide_modules only rendered when SERVER_WIDE_MODULES is set"
 
 echo "--- 1. probe v2 adds a stored field to res.company"
 probe 1.0.1 "upgrade_probe_b = fields.Char()"

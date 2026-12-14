@@ -117,22 +117,38 @@ fi
 
 # Products may require modules in Git, without changing deployment secrets.
 # One technical module name per line; comments and blank lines are allowed.
-if [ -f /opt/extra-addons/custom_addons/required-modules.txt ]; then
-    while IFS= read -r _module || [ -n "$_module" ]; do
-        _module="${_module%%#*}"
-        _module="$(echo "$_module" | xargs)"
-        case "$_module" in
-            "") continue ;;
-            *[!a-zA-Z0-9_]*)
-                echo "[entrypoint] invalid required module name: $_module" >&2
-                exit 1 ;;
-        esac
-        case ",${INSTALL_MODULES}," in
-            *,"$_module",*) ;;
-            *) INSTALL_MODULES="${INSTALL_MODULES:+${INSTALL_MODULES},}${_module}" ;;
-        esac
-    done < /opt/extra-addons/custom_addons/required-modules.txt
-fi
+# A file required-modules.<db>.txt next to it replaces that list for the
+# database <db> only (two products' databases in one container).
+# install_modules_for <db> prints INSTALL_MODULES plus the list for <db>.
+install_modules_for() {
+    local _list="$INSTALL_MODULES" _module
+    local _file=/opt/extra-addons/custom_addons/required-modules.txt
+    if [ -f "/opt/extra-addons/custom_addons/required-modules.$1.txt" ]; then
+        _file="/opt/extra-addons/custom_addons/required-modules.$1.txt"
+        echo "[entrypoint] db '$1': modules from required-modules.$1.txt" >&2
+    fi
+    if [ -f "$_file" ]; then
+        while IFS= read -r _module || [ -n "$_module" ]; do
+            _module="${_module%%#*}"
+            _module="$(echo "$_module" | xargs)"
+            case "$_module" in
+                "") continue ;;
+                *[!a-zA-Z0-9_]*)
+                    echo "[entrypoint] invalid required module name: $_module" >&2
+                    exit 1 ;;
+            esac
+            case ",${_list}," in
+                *,"$_module",*) ;;
+                *) _list="${_list:+${_list},}${_module}" ;;
+            esac
+        done < "$_file"
+    fi
+    echo "$_list"
+}
+
+# Server-wide modules, e.g. base,rpc,web,dbfilter_from_header (header routing,
+# see DEPLOY.md). Unset: no line in odoo.conf, Odoo keeps its default.
+: "${SERVER_WIDE_MODULES:=}"
 
 # Keep UI edits to Languages (date format, separators, week start) across
 # upgrades. Odoo ships those defaults in base/data/res.lang.csv, a plain data
@@ -164,6 +180,11 @@ envsubst < /etc/odoo/odoo.conf.template > "$ODOO_RC"
 # odoo.conf holds db_password, admin_passwd and (below) the encryption key.
 chmod 600 "$ODOO_RC"
 echo "[entrypoint] rendered $ODOO_RC"
+# Appended rather than templated, so odoo.conf stays unchanged when it is unset.
+if [ -n "$SERVER_WIDE_MODULES" ]; then
+    printf '\nserver_wide_modules = %s\n' "$SERVER_WIDE_MODULES" >> "$ODOO_RC"
+    echo "[entrypoint] server_wide_modules = $SERVER_WIDE_MODULES"
+fi
 
 # --- Secrets at rest ---------------------------------------------------------
 # Appended rather than templated: the key NAME is dynamic (encryption_key_<env>)
@@ -293,7 +314,8 @@ if [ -n "$INIT_DB" ] && [ "$INIT_DB" != "False" ]; then
                 auto|all|"") ;;
                 *)     install_list="${install_list},${UPGRADE_MODULES}" ;;
             esac
-            [ -n "${INSTALL_MODULES}" ] && install_list="${install_list},${INSTALL_MODULES}"
+            _install="$(install_modules_for "$_db")"
+            [ -n "${_install}" ] && install_list="${install_list},${_install}"
             odoo -c "$ODOO_RC" -d "$_db" -i "$install_list" --stop-after-init
             # Library mode, not `odoo shell`: the shell reads res.users (and
             # with it every stored res.partner column) before it runs the
@@ -380,9 +402,10 @@ if [ "$OPENUPGRADE" = "1" ] && [ -n "$UPGRADE_DB" ] && [ "$UPGRADE_DB" != "False
             -u all --stop-after-init
         echo "[entrypoint] ===== OPENUPGRADE $_db: step 2/4 plain -u all (surfaces view errors) ====="
         odoo -c "$ODOO_RC" -d "$_db" -u all --stop-after-init
-        if [ -n "$INSTALL_MODULES" ]; then
-            echo "[entrypoint] ===== OPENUPGRADE $_db: step 3/4 -i $INSTALL_MODULES ====="
-            odoo -c "$ODOO_RC" -d "$_db" -i "$INSTALL_MODULES" --stop-after-init
+        _install="$(install_modules_for "$_db")"
+        if [ -n "$_install" ]; then
+            echo "[entrypoint] ===== OPENUPGRADE $_db: step 3/4 -i $_install ====="
+            odoo -c "$ODOO_RC" -d "$_db" -i "$_install" --stop-after-init
         else
             echo "[entrypoint] ===== OPENUPGRADE $_db: step 3/4 skipped (INSTALL_MODULES empty) ====="
         fi
@@ -404,9 +427,10 @@ if [ -n "$UPGRADE_DB" ] && [ "$UPGRADE_DB" != "False" ]; then
             echo "[entrypoint] UPGRADE_DB: '$_db' not found — skipping (use INIT_DB to create)"
             continue
         fi
-        if [ -n "${INSTALL_MODULES}" ]; then
-            echo "[entrypoint] odoo -i ${INSTALL_MODULES} (db=${_db})"
-            odoo -c "$ODOO_RC" -d "$_db" -i "${INSTALL_MODULES}" --stop-after-init
+        _install="$(install_modules_for "$_db")"
+        if [ -n "${_install}" ]; then
+            echo "[entrypoint] odoo -i ${_install} (db=${_db})"
+            odoo -c "$ODOO_RC" -d "$_db" -i "${_install}" --stop-after-init
         fi
         if [ "${UPGRADE_MODULES}" = "auto" ]; then
             # Checksum-based: click-odoo-update hashes every installed addon dir

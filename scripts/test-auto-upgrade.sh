@@ -5,7 +5,9 @@
 #   2. a boot with no change upgrades nothing,
 #   3. a broken upgrade stops the boot (Odoo does not start).
 # Step 0 checks the product module lists first: required-modules.txt, a
-# per-database required-modules.<db>.txt, and SERVER_WIDE_MODULES.
+# per-database required-modules.<db>.txt, and SERVER_WIDE_MODULES. Step 0d
+# checks the health probe with HEALTHCHECK_DBFILTER on two databases (needs
+# dbfilter_from_header in IMAGE).
 # It runs the entrypoint of THIS checkout inside IMAGE, so IMAGE must be built
 # from this platform/Dockerfile (it needs click-odoo-update).
 #   IMAGE=<product image> platform/scripts/test-auto-upgrade.sh
@@ -19,7 +21,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 DB=probe
 TMP=$(mktemp -d)
 cleanup() {
-    docker rm -f -v "$PFX-pg" > /dev/null 2>&1 || true
+    docker rm -f -v "$PFX-odoo" "$PFX-pg" > /dev/null 2>&1 || true
     docker network rm "$PFX-net" > /dev/null 2>&1 || true
     rm -rf "$TMP"
 }
@@ -116,6 +118,46 @@ grep -qx 'server_wide_modules = base,rpc,web,dbfilter_from_header' "$TMP/conf/od
     || fail "odoo.conf lacks the server_wide_modules line"
 rm -rf "$TMP/conf"
 ok "server_wide_modules only rendered when SERVER_WIDE_MODULES is set"
+
+echo "--- 0d. health probe: HEALTHCHECK_DBFILTER unset, one filter, a list of two"
+# serve: Odoo with header routing on both databases, as in production.
+serve() {
+    docker run -d --name "$PFX-odoo" --network "$PFX-net" -e DB_HOST="$PFX-pg" \
+        -e DB_NAME=False -e DBFILTER=.* -e PROXY_MODE=True -e WORKERS=0 -e MAX_CRON_THREADS=0 \
+        -e SERVER_WIDE_MODULES=base,rpc,web,dbfilter_from_header \
+        -v "$ADDON:/opt/extra-addons/custom_addons/platform_upgrade_probe:ro" \
+        -v "$HERE/docker/entrypoint.sh:/tmp/entrypoint.sh:ro" \
+        -v "$HERE/docker/healthcheck.py:/tmp/healthcheck.py:ro" \
+        --entrypoint /bin/bash "$IMAGE" /tmp/entrypoint.sh > /dev/null
+    for _ in $(seq 90); do
+        docker exec -e HEALTHCHECK_DBFILTER='^probe$' "$PFX-odoo" python3 /tmp/healthcheck.py 2> /dev/null && return 0
+        sleep 1
+    done
+    docker logs "$PFX-odoo" 2>&1 | tail -30; fail "Odoo with header routing did not become healthy"
+}
+# hc <HEALTHCHECK_DBFILTER or -unset>: sets $rc and $err (stderr of the probe).
+hc() {
+    local envs=()
+    [ "$1" = -unset ] || envs=(-e "HEALTHCHECK_DBFILTER=$1")
+    rc=0
+    err=$(docker exec ${envs[@]+"${envs[@]}"} "$PFX-odoo" python3 /tmp/healthcheck.py 2>&1 > /dev/null) || rc=$?
+}
+serve
+hc '^probe$';         [ "$rc" = 0 ] && [ -z "$err" ] || fail "one filter: rc=$rc $err"
+hc '^probe$,^probe2$'; [ "$rc" = 0 ] && [ -z "$err" ] || fail "two filters, both dbs up: rc=$rc $err"
+# Unset: no header, two databases, so Odoo selects none (404), as before.
+hc -unset;            [ "$rc" = 1 ] && [ "$err" = "${err#X-Odoo-dbfilter}" ] && echo "$err" | grep -q '^unhealthy: HTTP 404' \
+    || fail "unset: rc=$rc $err"
+docker rm -f "$PFX-odoo" > /dev/null
+docker exec "$PFX-pg" psql -U odoo -d postgres -qc 'ALTER DATABASE probe2 RENAME TO probe2_off'
+serve
+hc '^probe$,^probe2$'; echo "probe stderr: $err"
+[ "$rc" = 1 ] && echo "$err" | grep -q '^X-Odoo-dbfilter \^probe2\$: unhealthy' \
+    && ! echo "$err" | grep -q 'X-Odoo-dbfilter \^probe\$' || fail "one db missing: rc=$rc $err"
+hc '^probe$';         [ "$rc" = 0 ] || fail "one filter on the remaining db: rc=$rc $err"
+docker rm -f "$PFX-odoo" > /dev/null
+docker exec "$PFX-pg" psql -U odoo -d postgres -qc 'ALTER DATABASE probe2_off RENAME TO probe2'
+ok "probe passes on both dbs, names the missing one, single filter and unset unchanged"
 
 echo "--- 1. probe v2 adds a stored field to res.company"
 probe 1.0.1 "upgrade_probe_b = fields.Char()"

@@ -85,6 +85,38 @@ def resolve_host():
     return "", None
 
 
+def probe(url, path, host, dbfilter_header, timeout):
+    """One request; returns None when healthy, else the stderr message."""
+    request = urllib.request.Request(url, method="GET")
+    if host:
+        request.add_header("Host", host)
+    if dbfilter_header:
+        request.add_header("X-Odoo-dbfilter", dbfilter_header)
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except Exception as exc:
+        # Connection refused / DNS / timeout: the server is not serving at all.
+        return f"unhealthy: cannot reach {url}: {type(exc).__name__}: {exc}"
+
+    if status == 200:
+        return None
+
+    if status == 404:
+        detail = ("registry unusable — Odoo fell back to serving without a "
+                  "database (check the log for 'Database or registry unusable')")
+    elif status >= 500:
+        detail = ("the ORM raised while serving — a missing column or other "
+                  "schema drift is the usual cause; check the log")
+    else:
+        detail = "unexpected status"
+
+    return f"unhealthy: HTTP {status} from {path} — {detail}"
+
+
 def main() -> int:
     if os.environ.get("HEALTHCHECK_DISABLE") == "1":
         return 0
@@ -100,40 +132,25 @@ def main() -> int:
         timeout = 10.0
 
     url = f"http://127.0.0.1:{port}{path}"
-    request = urllib.request.Request(url, method="GET")
-    if host:
-        request.add_header("Host", host)
     # Header routing (dbfilter_from_header): the probe sends the filter that
-    # the proxy sends for one database, e.g. ^odoo$. See DEPLOY.md.
-    dbfilter_header = os.environ.get("HEALTHCHECK_DBFILTER", "").strip()
-    if dbfilter_header:
-        request.add_header("X-Odoo-dbfilter", dbfilter_header)
+    # the proxy sends for one database, e.g. ^odoo$. A comma-separated list
+    # (^odoo$,^uus$) probes each database; any failure fails the probe. See
+    # DEPLOY.md.
+    filters = [f.strip() for f in os.environ.get("HEALTHCHECK_DBFILTER", "").split(",")]
+    filters = [f for f in filters if f]
+    if len(filters) <= 1:
+        error = probe(url, path, host, filters[0] if filters else "", timeout)
+        if error:
+            print(error, file=sys.stderr)
+        return 1 if error else 0
 
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = response.status
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-    except Exception as exc:
-        # Connection refused / DNS / timeout: the server is not serving at all.
-        print(f"unhealthy: cannot reach {url}: {type(exc).__name__}: {exc}",
-              file=sys.stderr)
-        return 1
-
-    if status == 200:
-        return 0
-
-    if status == 404:
-        detail = ("registry unusable — Odoo fell back to serving without a "
-                  "database (check the log for 'Database or registry unusable')")
-    elif status >= 500:
-        detail = ("the ORM raised while serving — a missing column or other "
-                  "schema drift is the usual cause; check the log")
-    else:
-        detail = "unexpected status"
-
-    print(f"unhealthy: HTTP {status} from {path} — {detail}", file=sys.stderr)
-    return 1
+    failed = 0
+    for dbfilter_header in filters:
+        error = probe(url, path, host, dbfilter_header, timeout)
+        if error:
+            print(f"X-Odoo-dbfilter {dbfilter_header}: {error}", file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
